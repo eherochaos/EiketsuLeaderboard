@@ -13,6 +13,7 @@ from pathlib import Path
 DEFAULT_AUTH_SOURCE = "auto"
 CLIENT_APP_DIR_NAME = "EiketsuCollector"
 VERSION_START_DATES = {
+    "Ver.3.6.0A": "2026-12-16",
     "Ver.3.5.0C": "2026-06-17",
     "Ver.3.5.0B": "2026-05-27",
     "Ver.3.5.0A": "2026-05-20",

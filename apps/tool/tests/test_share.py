@@ -113,6 +113,32 @@ def test_export_contribution_jsonl_keeps_only_standardized_data(tmp_path):
     assert "firefox_profile" not in serialized
 
 
+def test_export_release_day_isolates_version_and_preserves_unknown_cards(tmp_path):
+    settings = _settings(tmp_path)
+    engine = _init_db(settings)
+    config = ShareConfig(target_version="Ver.3.6.0A", date_from="2026-12-16", date_to="2026-12-16")
+    new_card = "0123456789abcdef0123456789abcdef"
+    with Session(engine) as session:
+        repo = EnvRepository(session, settings)
+        for replay, version, played_at in [
+            ("previous", "Ver.3.5.0J", "2026-12-16 10:00"),
+            ("early", "Ver.3.6.0A", "2026-12-15 23:59"),
+            ("current", "Ver.3.6.0A", "2026-12-16 10:01"),
+            ("late", "Ver.3.6.0A", "2026-12-17 00:00"),
+        ]:
+            detail = _detail(replay, version=version)
+            detail["date"] = detail["played_at"] = played_at
+            detail["players"][0]["deck_ids"] = [new_card, "card-b"]
+            repo.upsert_match_detail(detail)
+        session.commit()
+
+    result = export_contribution(settings, config, "alice")
+    manifest, match = [json.loads(line) for line in result.path.read_text(encoding="utf-8").splitlines()]
+    assert manifest["target_version"] == match["version"] == "Ver.3.6.0A"
+    assert match["replay_id"] == "current"
+    assert match["players"][0]["deck_ids"] == [new_card, "card-b"]
+
+
 def test_export_contribution_can_include_battle_festival(tmp_path):
     settings = _settings(tmp_path)
     engine = _init_db(settings)
