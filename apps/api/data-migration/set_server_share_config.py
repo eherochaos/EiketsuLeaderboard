@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import Any
 
 
-DEFAULT_TARGET_VERSION = "Ver.3.5.0J"
-DEFAULT_DATE_FROM = "2026-10-08"
+DEFAULT_TARGET_VERSION = "Ver.3.6.0A"
+DEFAULT_DATE_FROM = "2026-12-16"
 DEFAULT_REPORT_FORMATS = ["md", "csv"]
 DEFAULT_REPORTS = ["overview", "deck", "card", "deck-version", "card-version"]
 TARGET_VERSION_RE = re.compile(r"^Ver\.(\d+)\.(\d+)\.(\d+)([A-Z])$")
@@ -47,7 +47,7 @@ def _config_values(target_version: str, date_from: str, date_to: str) -> dict[st
     start_date = _date_value(date_from, DEFAULT_DATE_FROM)
     return {
         "schema_version": "share_v1",
-        "target_version": str(target_version or DEFAULT_TARGET_VERSION).strip(),
+        "target_version": str(target_version or "").strip() or DEFAULT_TARGET_VERSION,
         "date_from": start_date,
         "date_to": _date_value(date_to, start_date),
         "include_solo": 0,
@@ -91,6 +91,11 @@ def _latest_server_config_order_by(columns: set[str]) -> str:
     return "id DESC"
 
 
+def _needs_initial_config_id(column: dict[str, Any]) -> bool:
+    # ORM-created tables can have a Python-only default of 1, unlike migrated SERIAL columns.
+    return not (column.get("default") or column.get("identity") or column.get("autoincrement"))
+
+
 def _read_sqlite_config(connection: sqlite3.Connection, config_id: int, columns: set[str]) -> dict[str, Any]:
     selected = sorted(columns)
     row = connection.execute(
@@ -119,7 +124,7 @@ def set_server_share_config_sqlite(
             if (
                 not force
                 and previous.get("target_version")
-                and _is_newer_target_version(str(previous.get("target_version") or ""), str(target_version or ""))
+                and _is_newer_target_version(str(previous["target_version"]), values["target_version"])
             ):
                 return {
                     "status": "skipped",
@@ -190,7 +195,8 @@ def set_server_share_config_server(
         inspector = inspect(connection)
         if "server_share_config" not in set(inspector.get_table_names()):
             raise RuntimeError("server_share_config table is missing")
-        columns = {column["name"] for column in inspector.get_columns("server_share_config")}
+        column_info = {column["name"]: column for column in inspector.get_columns("server_share_config")}
+        columns = set(column_info)
         writable = {key: value for key, value in values.items() if key in columns}
         order_by = _latest_server_config_order_by(columns)
         row = connection.execute(text(f"SELECT id FROM server_share_config ORDER BY {order_by} LIMIT 1")).mappings().first()
@@ -208,7 +214,7 @@ def set_server_share_config_server(
             if (
                 not force
                 and previous.get("target_version")
-                and _is_newer_target_version(str(previous.get("target_version") or ""), str(target_version or ""))
+                and _is_newer_target_version(str(previous["target_version"]), values["target_version"])
             ):
                 return {
                     "status": "skipped",
@@ -222,6 +228,8 @@ def set_server_share_config_server(
                     },
                 }
         if row is None:
+            if _needs_initial_config_id(column_info["id"]):
+                writable["id"] = 1
             insert_columns = list(writable)
             placeholders = ", ".join(f":{column}" for column in insert_columns)
             connection.execute(

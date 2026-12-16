@@ -33,6 +33,12 @@ class SetServerShareConfigTests(unittest.TestCase):
 
         self.assertEqual(order_by, "id DESC")
 
+    def test_empty_server_table_only_needs_explicit_id_without_database_default(self) -> None:
+        self.assertTrue(module._needs_initial_config_id({"default": None, "autoincrement": False}))
+        self.assertFalse(module._needs_initial_config_id({"default": "nextval('server_share_config_id_seq')"}))
+        self.assertFalse(module._needs_initial_config_id({"identity": {"always": True}}))
+        self.assertFalse(module._needs_initial_config_id({"autoincrement": True}))
+
     def test_updates_latest_config_row(self) -> None:
         with temporary_db_path() as db_path:
             self._create_database(db_path)
@@ -41,9 +47,10 @@ class SetServerShareConfigTests(unittest.TestCase):
 
             self.assertEqual(result["status"], "completed")
             self.assertEqual(result["configId"], 2)
-            self.assertEqual(result["current"]["targetVersion"], "Ver.3.5.0J")
-            self.assertEqual(result["current"]["dateFrom"], "2026-10-08")
-            self.assertEqual(result["current"]["dateTo"], "2026-10-08")
+            self.assertEqual(result["previous"]["targetVersion"], "Ver.3.5.0J")
+            self.assertEqual(result["current"]["targetVersion"], "Ver.3.6.0A")
+            self.assertEqual(result["current"]["dateFrom"], "2026-12-16")
+            self.assertEqual(result["current"]["dateTo"], "2026-12-16")
             with closing(sqlite3.connect(db_path)) as connection:
                 rows = connection.execute(
                     """
@@ -57,7 +64,7 @@ class SetServerShareConfigTests(unittest.TestCase):
                 rows,
                 [
                     (1, "Ver.old", "2026-05-01", "2026-05-31", 0, 0),
-                    (2, "Ver.3.5.0J", "2026-10-08", "2026-10-08", 0, 0),
+                    (2, "Ver.3.6.0A", "2026-12-16", "2026-12-16", 0, 0),
                 ],
             )
 
@@ -84,7 +91,7 @@ class SetServerShareConfigTests(unittest.TestCase):
                         """
                     )
 
-            result = module.set_server_share_config_sqlite(db_path, date_to="2026-10-17")
+            result = module.set_server_share_config_sqlite(db_path, date_to="2026-12-18")
 
             self.assertEqual(result["updatedRows"], 1)
             with closing(sqlite3.connect(db_path)) as connection:
@@ -94,25 +101,17 @@ class SetServerShareConfigTests(unittest.TestCase):
                     FROM server_share_config
                     """
                 ).fetchone()
-            self.assertEqual(row, ("share_v1", "Ver.3.5.0J", "2026-10-08", "2026-10-17", 100))
+            self.assertEqual(row, ("share_v1", "Ver.3.6.0A", "2026-12-16", "2026-12-18", 100))
 
     def test_does_not_downgrade_newer_current_version(self) -> None:
         with temporary_db_path() as db_path:
             self._create_database(db_path)
-            with closing(sqlite3.connect(db_path)) as connection:
-                with connection:
-                    connection.execute(
-                        """
-                        UPDATE server_share_config
-                        SET target_version = 'Ver.3.5.0J', date_from = '2026-10-08', date_to = '2026-10-17'
-                        WHERE id = 2
-                        """
-                    )
+            module.set_server_share_config_sqlite(db_path, date_to="2026-12-18")
 
             result = module.set_server_share_config_sqlite(
                 db_path,
-                target_version="Ver.3.5.0H",
-                date_from="2026-09-16",
+                target_version="Ver.3.5.0J",
+                date_from="2026-10-08",
             )
 
             self.assertEqual(result["status"], "skipped")
@@ -126,7 +125,23 @@ class SetServerShareConfigTests(unittest.TestCase):
                     WHERE id = 2
                     """
                 ).fetchone()
-            self.assertEqual(row, ("Ver.3.5.0J", "2026-10-08", "2026-10-17"))
+            self.assertEqual(row, ("Ver.3.6.0A", "2026-12-16", "2026-12-18"))
+
+    def test_default_does_not_overwrite_a_later_release(self) -> None:
+        with temporary_db_path() as db_path:
+            self._create_database(db_path)
+            newer = module.set_server_share_config_sqlite(
+                db_path, target_version="Ver.3.6.0B", date_from="2027-01-01"
+            )
+            for options in ({}, {"target_version": ""}, {"target_version": "  "}):
+                with self.subTest(options=options):
+                    result = module.set_server_share_config_sqlite(db_path, **options)
+                    self.assertEqual(result["status"], "skipped")
+                    self.assertEqual(result["updatedRows"], 0)
+                    self.assertEqual(result["current"], newer["current"])
+
+            forced = module.set_server_share_config_sqlite(db_path, force=True)
+            self.assertEqual(forced["current"]["targetVersion"], "Ver.3.6.0A")
 
     def _create_database(self, db_path: Path) -> None:
         with closing(sqlite3.connect(db_path)) as connection:
@@ -184,16 +199,16 @@ class SetServerShareConfigTests(unittest.TestCase):
                         (
                             2,
                             "share_v1",
-                            "Ver.current",
-                            "2026-06-01",
-                            "2026-06-16",
+                            "Ver.3.5.0J",
+                            "2026-10-08",
+                            "2026-10-17",
                             1,
                             1,
                             50,
                             '["md"]',
                             '["overview"]',
-                            "2026-06-01T00:00:00Z",
-                            "2026-06-16T00:00:00Z",
+                            "2026-10-08T00:00:00Z",
+                            "2026-10-17T00:00:00Z",
                         ),
                     ],
                 )

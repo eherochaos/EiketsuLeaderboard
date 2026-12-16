@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { refreshLeaderboardSnapshot } from "./refresh-snapshot.mjs";
+import { buildLeaderboardVersionManifest } from "./snapshot-builder.mjs";
 
 const deckA = "legacy-card-a1,card-a2";
 const hashFallbackCard = "da2ee086e9a0f6810ad65262a7358ccb";
@@ -817,6 +818,57 @@ async function testRefreshRejectsMissingDeclaredFormalRowsButAllowsDeclaredZeroR
   }
 }
 
+async function testReleaseDayKeepsEmptyLeaderboardSeparateFromHistory() {
+  const root = await mkdtemp(join(tmpdir(), "leaderboard-release-day-"));
+  const legacyRoot = join(root, "legacy-service");
+  const tables = join(legacyRoot, "tables");
+  const outputPath = join(root, "published", "leaderboard-snapshot.json");
+  const options = { legacyRoot, outputPath, logDiagnostics: false };
+  const previous = { id: 1, target_version: "Ver.3.5.0J", date_from: "2026-10-08", date_to: "2026-10-17" };
+  const current = { id: 2, target_version: "Ver.3.6.0A", date_from: "2026-12-16", date_to: "2026-12-16" };
+  const runsPath = join(tables, "server_leaderboard_runs.jsonl");
+  try {
+    await createLegacyFixture(legacyRoot);
+    // All existing leaderboard rows belong to run 1. Config timestamps may be absent.
+    await writeJsonl(join(tables, "server_share_config.jsonl"), [previous, current]);
+    await writeJsonl(runsPath, [
+      { ...previous, status: "ready", row_count: 5 },
+      { ...current, status: "ready", row_count: 0 }
+    ]);
+    const { snapshot, versionManifest } = await refreshLeaderboardSnapshot(options);
+    assert.equal(snapshot.metadata.targetVersion, current.target_version);
+    assert.equal(snapshot.metadata.sourceRunId, current.id);
+    assert.equal(snapshot.metadata.sampleSize, 0);
+    assert.deepEqual(snapshot.tierRows, []);
+    assert.deepEqual(snapshot.clusterRows, []);
+    assert.deepEqual(snapshot.home.featuredCards, []);
+    assert.deepEqual(versionManifest.versions.map((item) => item.targetVersion), [current.target_version]);
+
+    const { versionManifest: all } = await refreshLeaderboardSnapshot({ ...options, buildAllVersionArtifacts: true });
+    const [active, historical] = all.versions;
+    assert.equal(active.targetVersion, current.target_version);
+    assert.equal(active.tierRows, 0);
+    assert.equal(historical.targetVersion, previous.target_version);
+    assert.equal(historical.tierRows, 2);
+
+    // A missing run must not publish old analysis data as the current leaderboard.
+    const published = await readFile(outputPath, "utf8");
+    await writeJsonl(runsPath, [{ ...previous, status: "ready" }, { ...current, status: "running" }]);
+    await writeJsonl(join(tables, "analysis_runs.jsonl"), [
+      { ...previous, status: "completed", counts_json: { deck_groups_exported: 1 } }
+    ]);
+    await writeJsonl(join(tables, "analysis_deck_stats.jsonl"), [
+      { analysis_run_id: 1, sample_scope: "all_players", deck_fingerprint: deckA, sample_count: 1 }
+    ]);
+    const missing = /No ready leaderboard run for Ver\.3\.6\.0A/;
+    await assert.rejects(refreshLeaderboardSnapshot(options), missing);
+    await assert.rejects(buildLeaderboardVersionManifest({ legacyRoot }), missing);
+    assert.equal(await readFile(outputPath, "utf8"), published);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
 async function testRefreshAllowsDeclaredRowsWithoutDisplayableRows() {
   const root = await mkdtemp(join(tmpdir(), "leaderboard-nondisplayable-formal-rows-"));
   const legacyRoot = join(root, "legacy-service");
@@ -1605,6 +1657,7 @@ async function testRefreshWritesManifestOnlyBattleFestivalSnapshot() {
 
 await testRefreshWritesAtomicSnapshot();
 await testRefreshRejectsMissingDeclaredFormalRowsButAllowsDeclaredZeroRows();
+await testReleaseDayKeepsEmptyLeaderboardSeparateFromHistory();
 await testRefreshAllowsDeclaredRowsWithoutDisplayableRows();
 await testRefreshSeparatesDistinctSameNameCards();
 await testRefreshWritesCurrentVersionManifestByDefault();

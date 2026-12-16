@@ -454,13 +454,15 @@ function deckFaction(cards, fallback) {
 function latestShareConfig(configRows) {
   return configRows
     .slice()
-    .sort((left, right) => String(right.updated_at || "").localeCompare(String(left.updated_at || "")))[0] || null;
+    .sort((left, right) =>
+      String(right.updated_at || "").localeCompare(String(left.updated_at || "")) || toNumber(right.id) - toNumber(left.id)
+    )[0] || null;
 }
 
 function latestFormalRun(runs, targetVersion, options = {}) {
   const includeSolo = Boolean(options.includeSolo);
   const includeBattleFestival = Boolean(options.includeBattleFestival);
-  return runs
+  const latest = runs
     .filter((run) => run.status === "ready")
     .filter((run) => !targetVersion || run.target_version === targetVersion)
     .filter((run) => {
@@ -473,6 +475,12 @@ function latestFormalRun(runs, targetVersion, options = {}) {
       return Boolean(toNumber(run.include_battle_festival)) === false && runSolo === includeSolo;
     })
     .sort((left, right) => toNumber(right.id) - toNumber(left.id))[0] || null;
+
+  // A ready run may have zero rows. Never substitute another version while this one is pending.
+  if (targetVersion && !latest && !includeBattleFestival && !includeSolo) {
+    throw new Error(`No ready leaderboard run for ${targetVersion}.`);
+  }
+  return latest;
 }
 
 function formalRunScopeMatches(run, options = {}) {
